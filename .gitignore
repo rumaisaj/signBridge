@@ -1,13 +1,12 @@
-# Virtual environments
-/venv/
-/venv_old/
-
-# Python cache and temporary files
+venv/
+venv_old/
 __pycache__/
-*.py[cod]
-*$py.class
-
-# Obsolete backup files and duplicate backup folders
+*.pyc
 *.bak
-/models/backup_before_custom/
-/datasets/custom_static/backup/
+datasets/raw/
+datasets/archive/
+models/*random_forest*.joblib
+models/backup*/
+patch_*.py
+summary.txt
+.vscode/
