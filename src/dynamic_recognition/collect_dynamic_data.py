@@ -68,8 +68,10 @@ parser.add_argument("--person", required=True, help="your name, no spaces, e.g. 
 parser.add_argument("--words", default=None, help="show the word list of this team member on the number keys (default: your own list)")
 parser.add_argument("--camera", type=int, default=0)
 parser.add_argument("--add", nargs="*", default=[], help='new words, e.g. --add "Good Morning" Water')
+parser.add_argument("--two", nargs="*", default=[], help='two-hand gestures, e.g. --two Help Done (clips need BOTH hands). Key T also toggles it')
 parser.add_argument("--show-keys", action="store_true", help="print which key is which gesture and exit (no camera)")
 args = parser.parse_args()
+two_hand = {clean_name(w) for w in args.two}
 person = args.person.strip().lower().replace(" ", "-").replace("_", "-")
 owner = (args.words or person).strip().lower()
 if args.words and owner not in TEAM_WORDS:
@@ -124,16 +126,27 @@ if args.show_keys:
 
 
 def frame_features(result):
-    """One frame -> 130 numbers: 2 hand slots x (63 shape numbers + 2 wrist position numbers)."""
+    """One frame -> 130 numbers: 2 hand slots x (63 shape numbers + 2 wrist position numbers).
+    The slot follows MediaPipe's Left/Right label. If both hands get the SAME label (this happens
+    when the hands overlap) the less sure hand takes the free slot, so no hand is lost.
+    Keep this function identical in src/webcam/dynamic_recognizer.py"""
     slots = [np.zeros(65, dtype=np.float32), np.zeros(65, dtype=np.float32)]
     if result.multi_hand_landmarks:
+        found = []
         for hand_landmarks, handedness in zip(result.multi_hand_landmarks, result.multi_handedness):
-            side = handedness.classification[0].label  # "Left" or "Right"
-            slot = 0 if side == "Left" else 1
+            label = handedness.classification[0]
+            found.append((float(label.score), 0 if label.label == "Left" else 1, hand_landmarks))
+        found.sort(key=lambda item: -item[0])
+        used = set()
+        for score, slot, hand_landmarks in found:
+            if slot in used:
+                slot = 1 - slot
+            if slot in used:
+                continue
+            used.add(slot)
             points = landmarks_to_array(hand_landmarks)
             shape = normalize_landmarks(points)
-            wrist_position = points[0, :2]
-            slots[slot] = np.concatenate([shape, wrist_position]).astype(np.float32)
+            slots[slot] = np.concatenate([shape, points[0, :2]]).astype(np.float32)
     return np.concatenate(slots)
 
 
@@ -151,7 +164,7 @@ hands = mp_hands.Hands(
     min_tracking_confidence=0.5,
 )
 
-cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
+cap = cv2.VideoCapture(args.camera, cv2.CAP_MSMF)  # MSMF is much faster than DSHOW
 if not cap.isOpened():
     print("Could not open the camera. Close other apps that use it, or try --camera 1")
     raise SystemExit
@@ -170,6 +183,7 @@ state = "idle"          # idle | countdown | recording
 state_start = 0.0
 frames = []
 hand_frames = 0
+both_frames = 0
 message = ""
 saved_paths = []        # clips saved in this run (for BACKSPACE)
 
@@ -186,6 +200,7 @@ while True:
     # Process the real (not mirrored) frame, the same way the app does it
     result = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
     hand_found = bool(result.multi_hand_landmarks)
+    hands_now = len(result.multi_hand_landmarks) if hand_found else 0
     if hand_found:
         for hand_landmarks in result.multi_hand_landmarks:
             mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
@@ -197,14 +212,18 @@ while True:
             state_start = now
             frames = []
             hand_frames = 0
+            both_frames = 0
     elif state == "recording":
         frames.append(frame_features(result))
         hand_frames += int(hand_found)
+        both_frames += int(hands_now >= 2)
         if now - state_start >= CLIP_SECONDS:
             if len(frames) < 10:
                 message = "Clip discarded: the camera was too slow"
             elif gesture != "Idle" and hand_frames < 0.6 * len(frames):
                 message = f"Clip discarded: hand seen in only {hand_frames}/{len(frames)} frames"
+            elif gesture in two_hand and both_frames < 0.6 * len(frames):
+                message = f"Clip discarded: BOTH hands seen in only {both_frames}/{len(frames)} frames"
             else:
                 chosen = np.linspace(0, len(frames) - 1, SEQ_LEN).round().astype(int)
                 clip = np.stack([frames[i] for i in chosen])
@@ -236,6 +255,9 @@ while True:
         draw_text(view, message, 130, (0, 255, 255), 0.6, 1)
     if not hand_found:
         draw_text(view, "No hand detected", 160, (0, 0, 255), 0.6, 1)
+    if gesture in two_hand:
+        draw_text(view, f"TWO-HAND sign: hands seen {hands_now}/2", 190,
+                  (0, 255, 0) if hands_now >= 2 else (0, 0, 255), 0.6, 1)
 
     first = max(0, min(index - LIST_ROWS // 2, len(gestures) - LIST_ROWS))
     for row, name in enumerate(gestures[first:first + LIST_ROWS]):
@@ -245,7 +267,7 @@ while True:
                   color, 0.5, 1, x=w - 260)
 
     draw_text(view, "1-9,0,I or N/P gesture | SPACE record/cancel", h - 40, scale=0.5, thick=1)
-    draw_text(view, "BACKSPACE delete last clip | ESC quit", h - 15, scale=0.5, thick=1)
+    draw_text(view, "BACKSPACE delete last | T two-hand sign on/off | ESC quit", h - 15, scale=0.5, thick=1)
     cv2.imshow(WINDOW, view)
 
     key = cv2.waitKey(1) & 0xFF
@@ -269,6 +291,13 @@ while True:
         elif key in (ord("p"), ord("P")):
             index = (index - 1) % len(gestures)
             message = ""
+        elif key in (ord("t"), ord("T")):
+            if gesture in two_hand:
+                two_hand.discard(gesture)
+                message = f"{gesture}: two-hand check OFF"
+            else:
+                two_hand.add(gesture)
+                message = f"{gesture}: two-hand check ON (both hands must be seen)"
         elif key == 8 and saved_paths:
             last_gesture, last_path = saved_paths.pop()
             last_path.unlink(missing_ok=True)

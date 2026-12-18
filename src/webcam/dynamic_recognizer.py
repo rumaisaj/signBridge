@@ -61,9 +61,18 @@ def frame_features(result):
     """Must stay the same as in collect_dynamic_data.py: 2 hand slots x (63 shape + 2 wrist position)."""
     slots = [np.zeros(65, dtype=np.float32), np.zeros(65, dtype=np.float32)]
     if result.multi_hand_landmarks:
+        found = []
         for hand_landmarks, handedness in zip(result.multi_hand_landmarks, result.multi_handedness):
-            side = handedness.classification[0].label
-            slot = 0 if side == "Left" else 1
+            label = handedness.classification[0]
+            found.append((float(label.score), 0 if label.label == "Left" else 1, hand_landmarks))
+        found.sort(key=lambda item: -item[0])
+        used = set()
+        for score, slot, hand_landmarks in found:
+            if slot in used:
+                slot = 1 - slot
+            if slot in used:
+                continue
+            used.add(slot)
             points = landmarks_to_array(hand_landmarks)
             shape = normalize_landmarks(points)
             slots[slot] = np.concatenate([shape, points[0, :2]]).astype(np.float32)
