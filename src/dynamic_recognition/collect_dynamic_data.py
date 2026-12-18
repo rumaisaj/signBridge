@@ -51,7 +51,7 @@ WINDOW = "SignBridge - Record dynamic gestures"
 TEAM_WORDS = {
     "rumaisa": ["Please", "Yes", "No", "Okay", "Help", "I_Am_Fine", "Nice_To_Meet_You", "Good_Morning", "Welcome", "Sorry"],
     "maryam": ["Hello", "Thank_You", "Name", "How_Are_You", "Whats_Your_Name", "Wait", "Stop", "Repeat", "I_Dont_Know", "Why"],
-    "maheer": ["What", "Listen", "Look_There", "Hungry", "Sick", "Pain", "Sad", "Happy", "Excited", "Teacher"],
+    "maheer": ["Money", "Love", "You", "Stop", "Sick", "Pain", "Sad", "Happy", "Excited", "Miss"],
 }
 FALLBACK_GESTURES = ["J", "Z", "Hello", "Thank_You", "Yes", "No", "Please", "Help", "Idle"]
 WORD_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
