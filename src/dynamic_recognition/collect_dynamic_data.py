@@ -1,25 +1,33 @@
 ﻿"""
-Record dynamic gesture clips for SignBridge (J, Z, common signs, Space, Done, Idle,
-and any new words you add).
+Record dynamic gesture clips for SignBridge (moving letters, words, Idle).
 
 Run from the SignBridge folder:
     python -m src.dynamic_recognition.collect_dynamic_data --person rumaisa
 
-Add new words (they are remembered, you only need --add the first time):
-    python -m src.dynamic_recognition.collect_dynamic_data --person rumaisa --add "Good Morning" Water
+Every person has his / her own list of words (TEAM_WORDS below). The number keys 1-9 and 0
+are the 10 words of that list, and I is Idle. Every other gesture folder is reached with N / P.
+
+Record the words of another team member (so every word has two different signers):
+    python -m src.dynamic_recognition.collect_dynamic_data --person rumaisa --words maryam
+
+Add a new word:
+    python -m src.dynamic_recognition.collect_dynamic_data --person rumaisa --add "Water"
+
+See which key is which word (no camera):
+    python -m src.dynamic_recognition.collect_dynamic_data --person rumaisa --show-keys
 
 Keys:
-    1-9, 0, I   the first 11 gestures (see the list on the screen)
-    N / P       next / previous gesture (use this for new words)
+    1-9, 0, I   the 10 words of the list + Idle
+    N / P       next / previous gesture
     SPACE       start a clip (2 second countdown, then 1.5 seconds of recording)
                 press SPACE again to cancel
     BACKSPACE   delete the last clip you saved in this run
     ESC         quit
 
-Every clip is saved as a (30, 130) array in datasets/custom_dynamic/<Gesture>/
+Every clip is saved as a (30, 130) array in datasets/custom_dynamic/<Gesture>/<person>_<time>.npy
 One frame = 2 hand slots x (63 normalized landmarks + 2 wrist position numbers).
 The slots follow the Left/Right label that MediaPipe gives for the frame, so the app
-must process its frames in the same way later.
+must process its frames in the same way (not mirrored).
 """
 import argparse
 import re
@@ -36,12 +44,17 @@ OUT_DIR = Path("datasets/custom_dynamic")
 SEQ_LEN = 30            # frames in one clip
 CLIP_SECONDS = 1.5      # recording time of one clip
 COUNTDOWN_SECONDS = 2   # get-ready time before each clip
-TARGET_CLIPS = 50       # clips wanted for each gesture
 LIST_ROWS = 15          # how many gestures are shown in the list on the screen
 WINDOW = "SignBridge - Record dynamic gestures"
 
-DEFAULT_GESTURES = ["J", "Z", "Hello", "Thank_You", "Yes", "No", "Please", "Help", "Space", "Done", "Idle"]
-DIRECT_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "i"]
+# Word split of the team: each person records his / her own words (+ Idle). Folder names, no spaces.
+TEAM_WORDS = {
+    "rumaisa": ["Please", "Yes", "No", "Okay", "Help", "I_Am_Fine", "Nice_To_Meet_You", "Good_Morning", "Welcome", "Sorry"],
+    "maryam": ["Hello", "Thank_You", "Name", "How_Are_You", "Whats_Your_Name", "Wait", "Stop", "Repeat", "I_Dont_Know", "Why"],
+    "maheer": ["What", "Listen", "Look_There", "Hungry", "Sick", "Pain", "Sad", "Happy", "Excited", "Teacher"],
+}
+FALLBACK_GESTURES = ["J", "Z", "Hello", "Thank_You", "Yes", "No", "Please", "Help", "Idle"]
+WORD_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
 
 
 def clean_name(text):
@@ -52,13 +65,28 @@ def clean_name(text):
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--person", required=True, help="your name, no spaces, e.g. rumaisa")
+parser.add_argument("--words", default=None, help="show the word list of this team member on the number keys (default: your own list)")
 parser.add_argument("--camera", type=int, default=0)
 parser.add_argument("--add", nargs="*", default=[], help='new words, e.g. --add "Good Morning" Water')
+parser.add_argument("--show-keys", action="store_true", help="print which key is which gesture and exit (no camera)")
 args = parser.parse_args()
 person = args.person.strip().lower().replace(" ", "-").replace("_", "-")
+owner = (args.words or person).strip().lower()
+if args.words and owner not in TEAM_WORDS:
+    print(f"Unknown team member '{owner}'. Choose one of: {', '.join(TEAM_WORDS)}")
+    raise SystemExit
 
-# The gesture list: defaults + words given with --add + any folder that already exists
-gestures = list(DEFAULT_GESTURES)
+# Which gestures are on the keys: the 10 words of the list (keys 1-9, 0) and Idle (key I)
+if owner in TEAM_WORDS:
+    key_words = TEAM_WORDS[owner]
+else:
+    key_words = [g for g in FALLBACK_GESTURES if g != "Idle"]
+key_words = key_words[: len(WORD_KEYS)]
+key_gestures = key_words + ["Idle"]
+key_labels = WORD_KEYS[: len(key_words)] + ["i"]
+
+# The full gesture list: keys first, then words given with --add, then every folder that already exists
+gestures = list(key_gestures)
 for word in args.add:
     name = clean_name(word)
     if name and name not in gestures:
@@ -68,19 +96,31 @@ if OUT_DIR.exists():
     for folder in sorted(OUT_DIR.iterdir()):
         if folder.is_dir() and folder.name not in gestures:
             gestures.append(folder.name)
-
 for name in gestures:
     (OUT_DIR / name).mkdir(parents=True, exist_ok=True)
 
 KEY_TO_GESTURE = {}
-for label, name in zip(DIRECT_KEYS, DEFAULT_GESTURES):
+for label, name in zip(key_labels, key_gestures):
     KEY_TO_GESTURE[ord(label.lower())] = name
     KEY_TO_GESTURE[ord(label.upper())] = name
-KEY_LABEL_OF = dict(zip(DEFAULT_GESTURES, DIRECT_KEYS))
+KEY_LABEL_OF = dict(zip(key_gestures, key_labels))
 
 
 def count_clips(name):
+    """All clips in the folder (every person)."""
     return len(list((OUT_DIR / name).glob("*.npy")))
+
+
+def count_mine(name):
+    """Only the clips recorded by this person."""
+    return len(list((OUT_DIR / name).glob(f"{person}_*.npy")))
+
+
+print("Person:", person, "| number keys show the words of:", owner if owner in TEAM_WORDS else "the default list")
+for label, name in zip(key_labels, key_gestures):
+    print(f"  [{label}] {name}   (mine: {count_mine(name)}, all: {count_clips(name)})")
+if args.show_keys:
+    raise SystemExit
 
 
 def frame_features(result):
@@ -111,12 +151,20 @@ hands = mp_hands.Hands(
     min_tracking_confidence=0.5,
 )
 
-cap = cv2.VideoCapture(args.camera, cv2.CAP_MSMF)
+cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
 if not cap.isOpened():
     print("Could not open the camera. Close other apps that use it, or try --camera 1")
     raise SystemExit
 
-counts = {name: count_clips(name) for name in gestures}
+total = {name: count_clips(name) for name in gestures}
+mine = {name: count_mine(name) for name in gestures}
+
+
+def refresh(name):
+    total[name] = count_clips(name)
+    mine[name] = count_mine(name)
+
+
 index = 0
 state = "idle"          # idle | countdown | recording
 state_start = 0.0
@@ -125,8 +173,6 @@ hand_frames = 0
 message = ""
 saved_paths = []        # clips saved in this run (for BACKSPACE)
 
-print("Person:", person)
-print("Gestures:", ", ".join(gestures))
 print("Keys: 1-9, 0, I gesture | N/P next/previous | SPACE record | BACKSPACE delete last | ESC quit")
 
 while True:
@@ -137,7 +183,7 @@ while True:
 
     gesture = gestures[index]
 
-    # Process the real (not mirrored) frame, the same way the app will do it later
+    # Process the real (not mirrored) frame, the same way the app does it
     result = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
     hand_found = bool(result.multi_hand_landmarks)
     if hand_found:
@@ -165,8 +211,8 @@ while True:
                 path = OUT_DIR / gesture / f"{person}_{int(time.time() * 1000)}.npy"
                 np.save(path, clip)
                 saved_paths.append((gesture, path))
-                counts[gesture] = count_clips(gesture)
-                message = f"Saved clip {counts[gesture]} for {gesture}"
+                refresh(gesture)
+                message = f"Saved clip {mine[gesture]} of yours for {gesture}"
             state = "idle"
 
     # ---- drawing (mirrored view, so it feels like a mirror) ----
@@ -184,7 +230,7 @@ while True:
         cv2.rectangle(view, (20, 50), (20 + int(300 * fraction), 65), (0, 0, 255), -1)
         cv2.rectangle(view, (20, 50), (320, 65), (255, 255, 255), 1)
 
-    draw_text(view, f"Gesture: {gesture.replace('_', ' ')}   ({counts[gesture]}/{TARGET_CLIPS})", 100,
+    draw_text(view, f"Gesture: {gesture.replace('_', ' ')}   mine {mine[gesture]}  all {total[gesture]}", 100,
               (255, 255, 255), 0.8)
     if message:
         draw_text(view, message, 130, (0, 255, 255), 0.6, 1)
@@ -195,8 +241,8 @@ while True:
     for row, name in enumerate(gestures[first:first + LIST_ROWS]):
         color = (0, 255, 0) if name == gesture else (200, 200, 200)
         key_label = KEY_LABEL_OF.get(name, "-")
-        draw_text(view, f"[{key_label}] {name.replace('_', ' ')}: {counts[name]}", 195 + row * 22,
-                  color, 0.5, 1, x=w - 230)
+        draw_text(view, f"[{key_label}] {name.replace('_', ' ')}: {total[name]}", 195 + row * 22,
+                  color, 0.5, 1, x=w - 260)
 
     draw_text(view, "1-9,0,I or N/P gesture | SPACE record/cancel", h - 40, scale=0.5, thick=1)
     draw_text(view, "BACKSPACE delete last clip | ESC quit", h - 15, scale=0.5, thick=1)
@@ -226,7 +272,7 @@ while True:
         elif key == 8 and saved_paths:
             last_gesture, last_path = saved_paths.pop()
             last_path.unlink(missing_ok=True)
-            counts[last_gesture] = count_clips(last_gesture)
+            refresh(last_gesture)
             message = f"Deleted the last clip of {last_gesture}"
 
 cap.release()
@@ -234,6 +280,7 @@ hands.close()
 cv2.destroyAllWindows()
 
 print()
-print("Clips saved so far:")
+print(f"Clips saved so far (mine / all) for {person}:")
 for name in gestures:
-    print(f"  {name}: {count_clips(name)}")
+    if mine[name] or total[name]:
+        print(f"  {name}: {mine[name]} / {total[name]}")
