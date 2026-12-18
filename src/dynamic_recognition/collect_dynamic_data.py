@@ -1,4 +1,4 @@
-"""
+﻿"""
 Record dynamic gesture clips for SignBridge (J, Z, common signs, Space, Done, Idle,
 and any new words you add).
 
@@ -111,7 +111,7 @@ hands = mp_hands.Hands(
     min_tracking_confidence=0.5,
 )
 
-cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
+cap = cv2.VideoCapture(args.camera, cv2.CAP_MSMF)
 if not cap.isOpened():
     print("Could not open the camera. Close other apps that use it, or try --camera 1")
     raise SystemExit

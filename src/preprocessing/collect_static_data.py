@@ -1,4 +1,4 @@
-"""
+﻿"""
 Webcam collector for custom static-letter data.
 
 Run from the SignBridge folder:
@@ -49,7 +49,7 @@ hands = mp_hands.Hands(
     min_tracking_confidence=0.5,
 )
 
-cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
+cap = cv2.VideoCapture(args.camera, cv2.CAP_MSMF)
 if not cap.isOpened():
     print("Could not open the camera. Try --camera 1")
     raise SystemExit
@@ -152,3 +152,4 @@ print()
 print("Saved:", session_file)
 for k in sorted(counts):
     print(f"  {k}: {counts[k]} samples")
+

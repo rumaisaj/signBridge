@@ -1,4 +1,4 @@
-"""
+﻿"""
 Live test of the GRU model. Press-to-record, same steps as recording the training clips.
 
 Run from the SignBridge folder:
@@ -77,7 +77,7 @@ mp_draw = mp.solutions.drawing_utils
 hands = mp_hands.Hands(
     static_image_mode=False, max_num_hands=2, min_detection_confidence=0.6, min_tracking_confidence=0.5
 )
-cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
+cap = cv2.VideoCapture(args.camera, cv2.CAP_MSMF)
 if not cap.isOpened():
     print("Could not open the camera. Close other apps that use it, or try --camera 1")
     raise SystemExit

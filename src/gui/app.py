@@ -1,4 +1,4 @@
-"""
+﻿"""
 SignBridge desktop app (CustomTkinter).
 
 Where to put it: src/gui/app.py
@@ -77,7 +77,7 @@ class SignBridgeApp(ctk.CTk):
         self.bind("<Key>", self._on_key)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        self.cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_DSHOW)
+        self.cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_MSMF)
         if not self.cap.isOpened():
             self.video_label.configure(
                 text=f"Could not open the camera.\nChange CAMERA_INDEX to 1 in src/gui/app.py",
