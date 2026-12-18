@@ -11,6 +11,8 @@ Same features as src/gui/app.py. What is different:
   * Widgets are only updated when their text really changes.
   * PROFILE = True prints the speed (FPS and milliseconds per step) every 3 seconds.
 
+Gestures: "Space" adds a space, "Clear" (or "Backspace" / "Delete") removes only the latest letter.
+
 Settings are at the top of the file.
 """
 import threading
@@ -249,6 +251,18 @@ class SignBridgeApp(ctk.CTk):
     def clear_text(self):
         self.builder.clear()
 
+    def delete_last_letter(self):
+        """The Clear / Backspace / Delete gesture: remove only the latest letter.
+        Spaces at the end (after a word) go together with that one letter, so every
+        gesture removes exactly one visible letter and never the whole text."""
+        text = self.builder.text
+        if not text:
+            return
+        letters_end = len(text.rstrip())
+        count = (len(text) - letters_end) + (1 if letters_end > 0 else 0)
+        for _ in range(count):
+            self.builder.delete()
+
     def speak_done(self):
         sentence = self.builder.done()
         if not sentence:
@@ -272,10 +286,8 @@ class SignBridgeApp(ctk.CTk):
             self.add_space()
         elif key == "done":
             self.speak_done()
-        elif key == "delete":
-            self.delete_last()
-        elif key == "clear":
-            self.clear_text()
+        elif key in ("delete", "clear", "backspace"):
+            self.delete_last_letter()
         elif len(name) == 1:
             letter = name.upper()
             prev = self._last_static

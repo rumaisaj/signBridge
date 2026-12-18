@@ -28,6 +28,10 @@ Every clip is saved as a (30, 130) array in datasets/custom_dynamic/<Gesture>/<p
 One frame = 2 hand slots x (63 normalized landmarks + 2 wrist position numbers).
 The slots follow the Left/Right label that MediaPipe gives for the frame, so the app
 must process its frames in the same way (not mirrored).
+
+Special gestures (the app does the job, folder names must stay exactly like this):
+    Space  -> adds a space to the sentence
+    Clear  -> removes only the latest word of the sentence (like a backspace for a whole word)
 """
 import argparse
 import re
@@ -49,7 +53,7 @@ WINDOW = "SignBridge - Record dynamic gestures"
 
 # Word split of the team: each person records his / her own words (+ Idle). Folder names, no spaces.
 TEAM_WORDS = {
-    "rumaisa": ["Please", "Yes", "No", "Okay", "Help", "I_Am_Fine", "Nice_To_Meet_You", "Good_Morning", "Welcome", "Sorry"],
+        "rumaisa": ["Please", "Yes", "No", "Okay", "Help", "I_Am_Fine", "Space", "Clear", "Welcome", "Sorry"],
     "maryam": ["Hello", "Thank_You", "Name", "How_Are_You", "Whats_Your_Name", "Wait", "Stop", "Repeat", "I_Dont_Know", "Why"],
     "maheer": ["Money", "Love", "You", "Stop", "Sick", "Pain", "Sad", "Happy", "Excited", "Miss"],
 }
