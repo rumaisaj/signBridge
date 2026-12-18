@@ -1,4 +1,4 @@
-"""
+﻿"""
 SignBridge desktop app (CustomTkinter) - FAST version.
 
 Run from the SignBridge folder:
@@ -13,6 +13,7 @@ Same features as src/gui/app.py. What is different:
 
 Settings are at the top of the file.
 """
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -35,8 +36,8 @@ CAMERA_INDEX = 0
 CAMERA_FAST_MODE = True     # MJPG 640x480 30 fps. Set False if the picture looks wrong
 CONFIDENCE_THRESHOLD = 0.70
 HOLD_SECONDS = 1.0
-VIDEO_W, VIDEO_H = 640, 480
-DISPLAY_EVERY = 1           # 2 = draw every second frame (faster, a bit less smooth)
+VIDEO_W, VIDEO_H = 480, 360
+MAX_VIDEO_FPS = 25         # the picture on the screen is redrawn at most this often
 PROFILE = True              # print FPS and timing every 3 seconds
 
 # An I / D typed up to this many seconds BEFORE a J / Z movement started is replaced by the J / Z
@@ -70,13 +71,14 @@ class SignBridgeApp(ctk.CTk):
         self.hands = mp.solutions.hands.Hands(
             static_image_mode=False,
             max_num_hands=2,
+            model_complexity=1,
             min_detection_confidence=0.6,
             min_tracking_confidence=0.5,
         )
         self.recognizer = StaticRecognizer(find_model())
         self.builder = SentenceBuilder(hold_seconds=HOLD_SECONDS, min_confidence=CONFIDENCE_THRESHOLD)
         self.speaker = Speaker(rate=160)
-        self.dynamic = DynamicRecognizer("models/gru_dynamic.pt")
+        self.dynamic = DynamicRecognizer("models/gru_dynamic.pt", min_confidence=0.90)
         self._event_text = ""
         self._event_until = 0.0
         self.history = []
@@ -87,11 +89,24 @@ class SignBridgeApp(ctk.CTk):
         self._cache = {}
         self._last_progress = -1.0
         self._last_static = None    # (letter, time) of the last letter typed by the still-letter model
-        self._frame_no = 0
-        self._read_s = 0.0
         self._last_error = ""
-        self._prof = {"t": time.perf_counter(), "n": 0, "read": 0.0, "mediapipe": 0.0,
-                      "moving": 0.0, "still": 0.0, "ui": 0.0}
+        self._prof = {"t": time.perf_counter(), "n": 0, "shown": 0,
+                      "mediapipe": 0.0, "logic": 0.0, "ui": 0.0}
+        # threads: capture -> MediaPipe -> this (main) thread
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._threads = []
+        self._latest = None         # newest camera frame: (frame, time, number)
+        self._latest_no = 0
+        self._shown_no = 0
+        self._last_show = 0.0
+        self._out = None            # newest MediaPipe result: (frame, result, time, seconds, number)
+        self._out_no = 0
+        self._done_no = 0
+        self._last_result = None
+        self._cam_fail = False
+        self._draw = mp.solutions.drawing_utils
+        self._connections = mp.solutions.hands.HAND_CONNECTIONS
 
         self._build_ui()
         self.bind("<Key>", self._on_key)
@@ -104,10 +119,14 @@ class SignBridgeApp(ctk.CTk):
                 image=None,
             )
             return
+        for target in (self._capture_loop, self._mediapipe_loop):
+            thread = threading.Thread(target=target, daemon=True)
+            thread.start()
+            self._threads.append(thread)
         self.after(30, self._tick)
 
     def _open_camera(self):
-        cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_DSHOW)
+        cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_MSMF)
         if cap.isOpened() and CAMERA_FAST_MODE:
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -310,40 +329,93 @@ class SignBridgeApp(ctk.CTk):
             else:
                 self.flip_switch.select()
 
+    # ------------------------------------------------------------ threads
+    def _capture_loop(self):
+        """Thread 1: only reads the camera, so the picture on the screen stays smooth."""
+        while not self._stop.is_set():
+            ok, frame = self.cap.read()
+            if not ok:
+                self._cam_fail = True
+                time.sleep(0.05)
+                continue
+            self._cam_fail = False
+            stamp = time.monotonic()
+            with self._lock:
+                self._latest_no += 1
+                self._latest = (frame, stamp, self._latest_no)
+
+    def _mediapipe_loop(self):
+        """Thread 2: MediaPipe on the newest camera frame (the slowest step)."""
+        last_no = 0
+        while not self._stop.is_set():
+            with self._lock:
+                item = self._latest
+            if item is None or item[2] == last_no:
+                time.sleep(0.002)
+                continue
+            frame, stamp, last_no = item
+            started = time.perf_counter()
+            try:
+                result = self.hands.process(cv2.cvtColor(cv2.resize(frame, (320, 240)), cv2.COLOR_BGR2RGB))
+            except Exception:
+                if not self._stop.is_set():
+                    traceback.print_exc()
+                time.sleep(0.05)
+                continue
+            took = time.perf_counter() - started
+            with self._lock:
+                self._out_no += 1
+                self._out = (frame, result, stamp, took, self._out_no)
+
     # ------------------------------------------------------------ main loop
     def _tick(self):
         if self._closing:
             return
-        started = time.perf_counter()
-        ok, frame = self.cap.read()
-        self._read_s = time.perf_counter() - started
-        if ok:
-            try:
-                self._process_frame(frame)
-            except Exception:
-                message = traceback.format_exc()
-                if message != self._last_error:  # show each different error only once
-                    self._last_error = message
-                    print(message)
-        else:
-            self._set(self.status_label, text="Could not read a frame from the camera", text_color=RED)
-        self.after(1, self._tick)
+        try:
+            self._step()
+        except Exception:
+            message = traceback.format_exc()
+            if message != self._last_error:  # show each different error only once
+                self._last_error = message
+                print(message)
+        self.after(5, self._tick)
 
-    def _process_frame(self, frame):
+    def _step(self):
+        if self._cam_fail:
+            self._set(self.status_label, text="Could not read a frame from the camera", text_color=RED)
+        with self._lock:
+            out, latest = self._out, self._latest
+
+        # a new MediaPipe result: run the sign logic
+        if out is not None and out[4] != self._done_no:
+            self._done_no = out[4]
+            self._process_result(out)
+
+        # a new camera frame: redraw the picture (at most MAX_VIDEO_FPS times per second)
+        now = time.perf_counter()
+        if latest is not None and latest[2] != self._shown_no and now - self._last_show >= 1.0 / MAX_VIDEO_FPS:
+            self._shown_no = latest[2]
+            self._last_show = now
+            self._show_live(latest[0])
+            self._prof["ui"] += time.perf_counter() - now
+            self._prof["shown"] += 1
+
+        if PROFILE:
+            self._profile_print()
+
+    def _process_result(self, out):
+        frame, result, stamp, mediapipe_s, _ = out
         t0 = time.perf_counter()
         mirror = bool(self.flip_switch.get())
-        # MediaPipe runs ONCE, on the NOT mirrored frame (the moving-sign model was trained on this view)
-        result = self.hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        t1 = time.perf_counter()
+        self._last_result = result
 
-        event = self.dynamic.process(frame, result=result)
+        # moving signs (J, Z, ...): uses the time the frame was captured
+        event = self.dynamic.process(frame, now=stamp, result=result)
         if event:
             self._handle_dynamic(event)
-        t2 = time.perf_counter()
 
-        # still letters: the mirror is done on the landmarks, the skeleton is drawn on the frame
-        letter, confidence = self.recognizer.classify(result, mirror=mirror, draw_on=frame)
-        t3 = time.perf_counter()
+        # still letters: the mirror is done on the landmarks
+        letter, confidence = self.recognizer.classify(result, mirror=mirror)
 
         if self.dynamic.busy():
             self.builder.update(None, 0.0)  # a moving sign is happening: ignore the still-letter model
@@ -355,33 +427,39 @@ class SignBridgeApp(ctk.CTk):
                 self._last_static = (after[-1].upper(), time.monotonic())
         self._update_info(letter, confidence)
 
-        self._frame_no += 1
-        if self._frame_no % DISPLAY_EVERY == 0:
-            self._show_frame(cv2.flip(frame, 1) if mirror else frame)
-        t4 = time.perf_counter()
+        self._prof["n"] += 1
+        self._prof["mediapipe"] += mediapipe_s
+        self._prof["logic"] += time.perf_counter() - t0
 
-        if PROFILE:
-            self._profile(t1 - t0, t2 - t1, t3 - t2, t4 - t3)
+    def _show_live(self, frame):
+        """Newest camera frame + the skeleton of the newest MediaPipe result."""
+        view = frame.copy()  # the other threads still read 'frame'
+        result = self._last_result
+        if result is not None and result.multi_hand_landmarks:
+            for hand in result.multi_hand_landmarks:
+                self._draw.draw_landmarks(view, hand, self._connections)
+        if self.flip_switch.get():
+            view = cv2.flip(view, 1)
+        self._show_frame(view)
 
-    def _profile(self, mediapipe_s, moving_s, still_s, ui_s):
+    def _profile_print(self):
         p = self._prof
-        p["n"] += 1
-        p["read"] += self._read_s
-        p["mediapipe"] += mediapipe_s
-        p["moving"] += moving_s
-        p["still"] += still_s
-        p["ui"] += ui_s
         now = time.perf_counter()
-        if now - p["t"] >= 3.0:
-            n = max(p["n"], 1)
-            print(
-                f"FPS {p['n'] / (now - p['t']):.1f} | ms per frame: camera {p['read'] / n * 1000:.0f}, "
-                f"MediaPipe {p['mediapipe'] / n * 1000:.0f}, moving-sign {p['moving'] / n * 1000:.0f}, "
-                f"still-letter {p['still'] / n * 1000:.0f}, screen {p['ui'] / n * 1000:.0f}"
-            )
-            for key in ("n", "read", "mediapipe", "moving", "still", "ui"):
-                p[key] = 0 if key == "n" else 0.0
-            p["t"] = now
+        span = now - p["t"]
+        if span < 3.0:
+            return
+        n = max(p["n"], 1)
+        shown = max(p["shown"], 1)
+        print(
+            f"hand FPS {p['n'] / span:.1f} | video FPS {p['shown'] / span:.1f} | ms: "
+            f"MediaPipe {p['mediapipe'] / n * 1000:.0f}, sign logic {p['logic'] / n * 1000:.0f}, "
+            f"screen {p['ui'] / shown * 1000:.0f}"
+        )
+        for key in ("n", "shown"):
+            p[key] = 0
+        for key in ("mediapipe", "logic", "ui"):
+            p[key] = 0.0
+        p["t"] = now
 
     def _update_info(self, letter, confidence):
         sure = letter is not None and confidence >= CONFIDENCE_THRESHOLD
@@ -433,6 +511,9 @@ class SignBridgeApp(ctk.CTk):
         if self._closing:
             return
         self._closing = True
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(timeout=3)
         try:
             self.cap.release()
         except Exception:

@@ -1,9 +1,9 @@
               precision    recall  f1-score   support
 
-        Idle       1.00      1.00      1.00        16
-           J       1.00      1.00      1.00        10
-           Z       1.00      1.00      1.00        10
+        Idle       1.00      1.00      1.00        26
+           J       1.00      1.00      1.00        16
+           Z       1.00      1.00      1.00        16
 
-    accuracy                           1.00        36
-   macro avg       1.00      1.00      1.00        36
-weighted avg       1.00      1.00      1.00        36
+    accuracy                           1.00        58
+   macro avg       1.00      1.00      1.00        58
+weighted avg       1.00      1.00      1.00        58
