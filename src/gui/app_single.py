@@ -10,6 +10,9 @@ No Alphabet / Words toggle. The hand decides (same logic as app_fast.py):
   * hand moving -> motion gate -> GRU (words, J, Z, Space, Done ...)
 Words get a space after them, spelled letters join together (MARYAM).
 
+The "Backspace" sign (a still sign of the letter model) works like the Backspace key:
+it deletes the last letter, and again and again while the sign is kept. Its name is never typed.
+
 The camera has a HUD on top (letter / word tile + bar) and a chip that always says
 what the app is doing right now, so the big letter no longer flickers while a word is signed.
 
@@ -51,6 +54,8 @@ BODY_FPS = 8                 # neon view: how often body + face are updated (han
 REPLACE_WINDOW = 1.5
 REPLACE_PAIRS = {"J": "I", "Z": "D"}
 ACTIONS = {"space", "done", "delete", "clear"}
+BACKSPACE_LABEL = "Backspace"   # static sign (label of the static model): deletes the last letter
+BACKSPACE_REPEAT = 0.6          # keep showing it: one more letter is deleted every 0.6 s
 
 # ---- look (colours + fonts of the "Caption" design) ----
 BG = "#0a0f24"
@@ -118,6 +123,9 @@ class SignBridgeApp(ctk.CTk):
         self._last_chip = None
         self._last_apply = 0.0      # the side widgets are redrawn at most ~12 times per second
         self._last_static = None    # (letter, time) of the last letter typed by the still-letter model
+        self._bs_next = None        # Backspace sign: when the next letter is deleted (None = sign not shown)
+        self._bs_seen = 0.0
+        self._bs_span = 1.0
         self._last_error = ""
         self._fps_t = time.perf_counter()
         self._fps_n = 0
@@ -616,9 +624,15 @@ class SignBridgeApp(ctk.CTk):
         # still letters: the mirror is done on the landmarks
         letter, confidence = self.recognizer.classify(result, mirror=mirror)
 
+        now_s = time.monotonic()
         if self.dynamic.busy():
             self.builder.update(None, 0.0)  # a moving sign is happening: ignore the still-letter model
+            self._backspace_idle(now_s)
+        elif letter == BACKSPACE_LABEL:
+            self._backspace_step(confidence, now_s)  # delete one letter after the hold time, then repeat
+            self.builder.update(None, 0.0)           # the word "Backspace" must never be typed
         else:
+            self._backspace_idle(now_s)
             before = self.builder.text
             self.builder.update(letter, confidence)
             after = self.builder.text
@@ -636,6 +650,30 @@ class SignBridgeApp(ctk.CTk):
         self._prof["n"] += 1
         self._prof["mediapipe"] += mediapipe_s
         self._prof["logic"] += time.perf_counter() - t0
+
+    # ---- Backspace sign (a still sign that deletes the last letter) ----
+    def _backspace_step(self, confidence, now):
+        """The Backspace sign is shown: delete one letter after the hold time, then again and again."""
+        if confidence < CONFIDENCE_THRESHOLD:
+            return
+        self._bs_seen = now
+        if self._bs_next is None:
+            self._bs_span = max(self.builder.hold_seconds, 0.3)
+            self._bs_next = now + self._bs_span
+        elif now >= self._bs_next:
+            self.builder.delete()
+            self._bs_span = BACKSPACE_REPEAT
+            self._bs_next = now + self._bs_span
+
+    def _backspace_idle(self, now):
+        """Another sign / no hand: forget the Backspace timer after a short grace time."""
+        if self._bs_next is not None and now - self._bs_seen > 0.3:
+            self._bs_next = None
+
+    def _backspace_progress(self, now):
+        if self._bs_next is None:
+            return 0.0
+        return max(0.0, min(1.0, 1.0 - (self._bs_next - now) / self._bs_span))
 
     def _show_live(self, frame):
         """Newest camera frame + the skeleton of the newest MediaPipe result (or the neon view)."""
@@ -728,6 +766,14 @@ class SignBridgeApp(ctk.CTk):
                 tile=self._last_static[0], tile_bg=GREEN, tile_fg=DARK,
                 sub="Added to the sentence", bar=1.0, bar_color=GREEN,
                 title="Letter confirmed", body="Spelled letters join together. A word (or Space) starts the next word.",
+                pipe="still",
+            )
+        if letter == BACKSPACE_LABEL:  # the Backspace sign is shown
+            return dict(
+                border=PINK, chip="BACKSPACE", chip_bg=PINK, chip_fg=DARK,
+                tile="DEL", tile_bg=PINK, tile_fg=DARK,
+                sub="Keep the sign to delete a letter", bar=self._backspace_progress(now), bar_color=PINK,
+                title="Backspace sign", body="One letter is deleted when the bar is full. Keep showing the sign to delete more.",
                 pipe="still",
             )
         if letter is None:
