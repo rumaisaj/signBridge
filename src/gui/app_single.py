@@ -256,11 +256,14 @@ class SignBridgeApp(ctk.CTk):
         sentence_card.grid_columnconfigure(0, weight=1)
         sentence_card.grid_rowconfigure(1, weight=1)
         self._caption(sentence_card, "SENTENCE").grid(row=0, column=0, padx=20, pady=(14, 0), sticky="w")
-        self.sentence_label = ctk.CTkLabel(
-            sentence_card, text="", font=self._font(FONT_MONO, 30, True),
-            wraplength=520, justify="left", anchor="nw", text_color="white",
+        self.sentence_box = ctk.CTkTextbox(
+            sentence_card, height=80, wrap="word", font=self._font(FONT_MONO, 30, True),
+            fg_color=CARD, text_color="white", border_width=0, activate_scrollbars=True,
+            scrollbar_button_color=BORDER, scrollbar_button_hover_color=BTN_BORDER,
         )
-        self.sentence_label.grid(row=1, column=0, padx=20, pady=(4, 6), sticky="nsew")
+        self.sentence_box.grid(row=1, column=0, padx=(20, 12), pady=(4, 6), sticky="nsew")
+        self.sentence_box.configure(state="disabled")
+        self.sentence_box.bind("<FocusIn>", lambda event: self.focus_set())  # keys keep going to the app
 
         buttons = ctk.CTkFrame(sentence_card, fg_color="transparent")
         buttons.grid(row=2, column=0, padx=16, pady=(0, 16), sticky="ew")
@@ -806,9 +809,16 @@ class SignBridgeApp(ctk.CTk):
         if text:
             # "_" at the end, "|" when the cursor is somewhere inside the sentence
             shown = text + "_" if cursor >= len(text) else text[:cursor] + "|" + text[cursor:]
-            self.sentence_label.configure(text=shown, text_color="white")
+            color = "white"
+            scroll_to = "end-1c" if cursor >= len(text) else f"1.0+{cursor}c"  # follow the typing / the cursor
         else:
-            self.sentence_label.configure(text="Sign a word, or hold a letter ...", text_color="#8e9acb")
+            shown, color, scroll_to = "Sign a word, or hold a letter ...", "#8e9acb", "1.0"
+        box = self.sentence_box
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        box.insert("1.0", shown)
+        box.configure(state="disabled", text_color=color)
+        box.see(scroll_to)
 
     def _show_frame(self, frame):
         h, w = frame.shape[:2]
