@@ -136,7 +136,7 @@ class DynamicRecognizer:
         self._cooldown_until = 0.0
         self._hands = None            # own MediaPipe, created only if no shared result is given
         self.last_clip_start = 0.0    # time.monotonic() when the last clip began (used by the app to replace I/D)
-
+        self.last_confidence = 0.0
         path = Path(model_path)
         if not path.exists():
             print(f"Moving-sign model not found: {path}. Moving signs are OFF.")
@@ -313,6 +313,7 @@ class DynamicRecognizer:
             probs = torch.softmax(self.model(torch.from_numpy(clip[None])), dim=1)[0].numpy()
         order = np.argsort(probs)[::-1]
         best, confidence = self.classes[order[0]], float(probs[order[0]])
+        self.last_confidence = confidence
         if DEBUG:
             top = ", ".join(f"{self.classes[i]} {probs[i] * 100:.0f}%" for i in order[:3])
             length = times[-1] - times[0]
