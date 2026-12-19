@@ -24,6 +24,7 @@ import pandas as pd
 from src.preprocessing.landmark_utils import landmarks_to_array, normalize_landmarks
 
 LETTERS = "ABCDEFGHIKLMNOPQRSTUVWXY"  # J and Z are moving signs (GRU)
+SPECIAL_KEYS = {"0": "Backspace"}      # extra sign that is not a letter: key 0 picks it
 OUT_DIR = Path("datasets/custom_static/webcam")
 COLUMNS = ["label", "person", "variant", "source"] + [f"f{i}" for i in range(63)]
 REC_EVERY = 2            # keep every 2nd frame (neighbouring frames are almost identical)
@@ -110,7 +111,7 @@ while True:
     if not hand_found:
         draw_text(frame, "No hand detected", 150, (0, 0, 255))
     h = frame.shape[0]
-    draw_text(frame, "A-Y letter | 1-4 variant | SPACE start/stop", h - 45, scale=0.55, thick=1)
+    draw_text(frame, "A-Y letter | 0 Backspace sign | 1-4 variant | SPACE start/stop", h - 45, scale=0.55, thick=1)
     draw_text(frame, "BACKSPACE delete last clip | ESC quit", h - 20, scale=0.55, thick=1)
     cv2.imshow(WINDOW, frame)
 
@@ -137,6 +138,8 @@ while True:
         save_session()
     elif not recording and ord("1") <= key <= ord("4"):
         variant = f"v{key - ord('0')}"
+    elif not recording and chr(key) in SPECIAL_KEYS:
+        letter = SPECIAL_KEYS[chr(key)]
     elif not recording and chr(key).upper() in LETTERS:
         letter = chr(key).upper()
 
