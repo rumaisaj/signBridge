@@ -13,6 +13,10 @@ Words get a space after them, spelled letters join together (MARYAM).
 The "Backspace" sign (a still sign of the letter model) works like the Backspace key:
 it deletes the last letter, and again and again while the sign is kept. Its name is never typed.
 
+The "Text -> Sign" button (top) shows the other direction in the same window: type a sentence
+(or use the one you signed) and it is played as signs and spoken. Recognition is paused there.
+It uses src/webcam/sign_player.py and works without a camera. ESC goes back to the camera.
+
 The camera has a HUD on top (letter / word tile + bar) and a chip that always says
 what the app is doing right now, so the big letter no longer flickers while a word is signed.
 
@@ -32,6 +36,7 @@ from src.speech.speaker import Speaker
 from src.text_processing.sentence_builder import SentenceBuilder
 from src.webcam.dynamic_recognizer import DynamicRecognizer
 from src.webcam.recognizer import StaticRecognizer
+from src.webcam.sign_player import FPS as SIGN_FPS, SignLibrary, draw as draw_sign, timeline
 from src.webcam.skeleton_view import BodyTracker, Tracked, hands_from_result, render_neon
 
 MODEL_CANDIDATES = [
@@ -146,6 +151,12 @@ class SignBridgeApp(ctk.CTk):
         self._cam_fail = False
         self._skeleton_on = False   # False = camera view, True = neon skeleton view
         self._body = None           # newest body + face result (neon view only)
+        self._text_mode = False     # True = Text -> Sign, False = Sign -> Text
+        self._library = None        # sign recordings, loaded the first time Text -> Sign is opened
+        self._play = iter(())
+        self._sign_hands = None
+        self._next_sign_frame = 0.0
+        self._ignore_until = 0.0    # after coming back: nothing is typed for a moment
         self._draw = mp.solutions.drawing_utils
         self._connections = mp.solutions.hands.HAND_CONNECTIONS
 
@@ -154,17 +165,14 @@ class SignBridgeApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.cap = self._open_camera()
-        if not self.cap.isOpened():
-            self.video_label.configure(
-                text="Could not open the camera.\nChange CAMERA_INDEX to 1 in src/gui/app_single.py",
-                image=None,
-            )
-            return
-        for target in (self._capture_loop, self._mediapipe_loop, self._body_loop):
-            thread = threading.Thread(target=target, daemon=True)
-            thread.start()
-            self._threads.append(thread)
-        self.after(30, self._tick)
+        if self.cap.isOpened():
+            for target in (self._capture_loop, self._mediapipe_loop, self._body_loop):
+                thread = threading.Thread(target=target, daemon=True)
+                thread.start()
+                self._threads.append(thread)
+        else:
+            self._show_no_camera()
+        self.after(30, self._tick)  # runs without a camera too, for Text -> Sign
 
     def _open_camera(self):
         cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_MSMF)
@@ -223,6 +231,12 @@ class SignBridgeApp(ctk.CTk):
         self.view_switch.grid(row=0, column=1)
         self.view_neon_label = ctk.CTkLabel(header, text="Neon skeleton", text_color=MUTED, font=self._font(FONT_UI, 14, True))
         self.view_neon_label.grid(row=0, column=2, padx=(2, 0))
+        self.mode_button = ctk.CTkButton(
+            header, text="Text \u2192 Sign", command=self.toggle_text_mode, width=150, height=32,
+            corner_radius=10, fg_color=TEAL, hover_color="#22b3a1", text_color=DARK,
+            font=self._font(FONT_UI, 14, True),
+        )
+        self.mode_button.grid(row=0, column=3, padx=(24, 0))
 
         self.cam = ctk.CTkFrame(left, fg_color=CAM_BG, corner_radius=16, border_width=3, border_color=BORDER)
         self.cam.grid(row=1, column=0, sticky="ew")
@@ -260,6 +274,7 @@ class SignBridgeApp(ctk.CTk):
         self.hud_bar.grid(row=1, column=1, padx=(0, 16), pady=(2, 24), sticky="nw")
 
         sentence_card = self._card(left)
+        self.sentence_card = sentence_card
         sentence_card.grid(row=2, column=0, pady=(14, 0), sticky="nsew")
         sentence_card.grid_columnconfigure(0, weight=1)
         sentence_card.grid_rowconfigure(1, weight=1)
@@ -293,6 +308,45 @@ class SignBridgeApp(ctk.CTk):
             buttons, text="Speak", command=self.speak_done, width=110, height=44, corner_radius=10,
             fg_color=PINK, hover_color="#e8688a", text_color=DARK, font=self._font(FONT_UI, 15, True),
         ).grid(row=0, column=7, sticky="e")
+
+        # Text -> Sign card: takes the place of the sentence card
+        self.text_card = self._card(left)
+        self.text_card.grid(row=2, column=0, pady=(14, 0), sticky="nsew")
+        self.text_card.grid_columnconfigure(0, weight=1)
+        self._caption(self.text_card, "TEXT TO SIGN").grid(row=0, column=0, padx=20, pady=(14, 0), sticky="w")
+        self.text_entry = ctk.CTkEntry(
+            self.text_card, height=44, corner_radius=10, font=self._font(FONT_MONO, 18),
+            fg_color=CAM_BG, border_color=BTN_BORDER, text_color="white",
+            placeholder_text="Type here, then press Enter ...",
+        )
+        self.text_entry.grid(row=1, column=0, padx=16, pady=(6, 4), sticky="ew")
+        self.text_entry.bind("<Return>", self._on_entry_return)
+        self.sign_caption = ctk.CTkLabel(
+            self.text_card, text="", text_color=TEAL, font=self._font(FONT_MONO, 24, True),
+        )
+        self.sign_caption.grid(row=2, column=0, padx=20, sticky="w")
+        self.sign_note = ctk.CTkLabel(
+            self.text_card, text="", text_color=AMBER, font=self._font(FONT_UI, 12),
+            wraplength=560, justify="left",
+        )
+        self.sign_note.grid(row=3, column=0, padx=20, sticky="w")
+
+        row = ctk.CTkFrame(self.text_card, fg_color="transparent")
+        row.grid(row=4, column=0, padx=16, pady=(4, 16), sticky="ew")
+        row.grid_columnconfigure(2, weight=1)
+        ctk.CTkButton(
+            row, text="Play", command=self.play_text, width=110, height=44, corner_radius=10,
+            fg_color=PINK, hover_color="#e8688a", text_color=DARK, font=self._font(FONT_UI, 15, True),
+        ).grid(row=0, column=0, padx=(0, 8))
+        ctk.CTkButton(
+            row, text="Use signed sentence", command=self.play_signed, width=170, height=44, corner_radius=10,
+            fg_color="transparent", hover_color=BORDER, border_width=1, border_color=BTN_BORDER,
+            text_color=TEXT, font=self._font(FONT_UI, 14),
+        ).grid(row=0, column=1)
+        self.sign_mirror = ctk.CTkSwitch(row, text="Mirror sign", text_color=MUTED,
+                                         progress_color=TEAL, font=self._font(FONT_UI, 13))
+        self.sign_mirror.grid(row=0, column=3, sticky="e")
+        self.text_card.grid_remove()
 
         # ================= right: what is happening, models, settings =================
         right = ctk.CTkFrame(self, fg_color="transparent")
@@ -373,7 +427,7 @@ class SignBridgeApp(ctk.CTk):
         self.history_label.grid(row=4, column=0, pady=(6, 0), sticky="w")
         ctk.CTkLabel(
             right,
-            text="SPACE space | BACKSPACE delete | LEFT/RIGHT move cursor | HOME/END | c clear | ENTER speak | r repeat | f mirror | v neon view | m manual sign | ESC quit",
+            text="SPACE space | BACKSPACE delete | LEFT/RIGHT move cursor | HOME/END | c clear | ENTER speak | r repeat | f mirror | v neon view | m manual sign | ESC quit (in Text to Sign: back to camera)",
             text_color="#8e9acb", font=self._font(FONT_UI, 11), wraplength=360, justify="left", anchor="w",
         ).grid(row=5, column=0, pady=(8, 0), sticky="w")
         self._refresh_sentence(force=True)
@@ -406,6 +460,109 @@ class SignBridgeApp(ctk.CTk):
     def repeat_last(self):
         if self.last_sentence:
             self.speaker.speak(self.last_sentence.lower())
+
+    # ------------------------------------------------------------ Text -> Sign
+    def toggle_text_mode(self):
+        self._text_mode = not self._text_mode
+        self._play, self._sign_hands = iter(()), None
+        self.builder.update(None, 0.0)
+        self._bs_next = None
+        self._event_until = self._flash_until = 0.0
+        self._last_chip, self._last_bar = None, -1.0  # redraw the camera widgets next time
+        self._set(self.status_label, text="", text_color=MUTED)
+        if self._text_mode:
+            self._enter_text_mode()
+        else:
+            self._leave_text_mode()
+
+    def _enter_text_mode(self):
+        self.mode_button.configure(text="Back to camera")
+        self.view_switch.configure(state="disabled")
+        for widget in (self.chip, self.fps_label, self.hud):
+            widget.place_forget()
+        self.sentence_card.grid_remove()
+        self.text_card.grid()
+        self._set(self.cam, border_color=TEAL)
+        self._set(self.title_label, text="Text to Sign")
+        self._set(self.body_label, text="Type a sentence and press Enter. Recorded words play as one sign, other words are spelled.")
+        for frame in (self.row_still, self.row_move):
+            self._set(frame, border_color=BORDER, fg_color="transparent")
+
+        if self._library is None:
+            self._library = SignLibrary()
+        if not self._library.words and not self._library.letters:
+            self.sign_note.configure(text="No recordings found. Start the app from the project folder.")
+        self._show_sign()
+        self.text_entry.focus_set()
+
+    def _leave_text_mode(self):
+        self.mode_button.configure(text="Text \u2192 Sign")
+        self.view_switch.configure(state="normal")
+        self.text_card.grid_remove()
+        self.sentence_card.grid()
+        self.chip.place(relx=1.0, x=-22, y=20, anchor="ne")
+        self.fps_label.place(x=22, y=20, anchor="nw")
+        self.hud.place(x=22, rely=1.0, y=-22, anchor="sw")
+        self._set(self.cam, border_color=BORDER)
+        self._set(self.title_label, text="")
+        self._set(self.body_label, text="")
+        self._last_result = None
+        self._ignore_until = time.monotonic() + 2.0
+        self.focus_set()
+        if not self.cap.isOpened():
+            self._show_no_camera()
+
+    def _show_no_camera(self):
+        self._image = ctk.CTkImage(Image.new("RGB", (VIDEO_W, VIDEO_H), CAM_BG), size=(VIDEO_W, VIDEO_H))
+        self.video_label.configure(
+            image=self._image, compound="center",
+            text="Could not open the camera.\nChange CAMERA_INDEX to 1 in src/gui/app_single.py",
+        )
+
+    def _on_entry_return(self, event):
+        self.play_text()
+        return "break"
+
+    def play_text(self):
+        text = self.text_entry.get().strip()
+        if not text or self._library is None:
+            return
+        segments, missing = self._library.plan(text)
+        self._play = timeline(segments)
+        self._next_sign_frame = 0.0
+        self.sign_caption.configure(text="")
+        self._cache.pop(id(self.sign_caption), None)
+        if not segments:
+            note = "Nothing to show: no recording for this text."
+        else:
+            note = "No recording for: " + " ".join(missing) if missing else ""
+        self.sign_note.configure(text=note)
+        self.speaker.speak(text.lower())
+
+    def play_signed(self):
+        """Show the sentence that was signed (or the last spoken one) back as signs."""
+        sentence = self.builder.text.strip() or self.last_sentence
+        if not sentence:
+            self.sign_note.configure(text="No signed sentence yet. Sign something first.")
+            return
+        self.text_entry.delete(0, "end")
+        self.text_entry.insert(0, sentence.lower())
+        self.play_text()
+
+    def _sign_step(self):
+        now = time.perf_counter()
+        if now < self._next_sign_frame:
+            return
+        self._next_sign_frame = now + 1.0 / SIGN_FPS
+        step = next(self._play, None)
+        if step:
+            caption, self._sign_hands = step
+            self._set(self.sign_caption, text=caption)
+        self._show_sign()
+
+    def _show_sign(self):
+        self.video_label.configure(compound="center")
+        self._show_frame(draw_sign(self._sign_hands, bool(self.sign_mirror.get())))
 
     def _handle_dynamic(self, name):
         """A moving sign was recognized: a letter (J, Z), Space, Done or a word."""
@@ -468,6 +625,10 @@ class SignBridgeApp(ctk.CTk):
 
     def _on_key(self, event):
         key = event.keysym
+        if self._text_mode:  # typing belongs to the text box, not to the app shortcuts
+            if key == "Escape":
+                self.toggle_text_mode()
+            return
         char = key.lower() if len(key) == 1 else key
         if key == "space":
             self.add_space()
@@ -522,6 +683,9 @@ class SignBridgeApp(ctk.CTk):
         """Thread 2: MediaPipe on the newest camera frame (the slowest step)."""
         last_no = 0
         while not self._stop.is_set():
+            if self._text_mode:
+                time.sleep(0.05)
+                continue
             with self._lock:
                 item = self._latest
             if item is None or item[2] == last_no:
@@ -548,7 +712,7 @@ class SignBridgeApp(ctk.CTk):
         failed = False
         try:
             while not self._stop.is_set():
-                if not self._skeleton_on or failed:
+                if not self._skeleton_on or self._text_mode or failed:
                     time.sleep(0.1)
                     continue
                 with self._lock:
@@ -588,6 +752,9 @@ class SignBridgeApp(ctk.CTk):
         self.after(5, self._tick)
 
     def _step(self):
+        if self._text_mode:
+            self._sign_step()
+            return
         if self._cam_fail:
             self._set(self.status_label, text="Could not read a frame from the camera", text_color=RED)
         with self._lock:
@@ -618,14 +785,15 @@ class SignBridgeApp(ctk.CTk):
 
         # moving signs (words, J, Z, ...): uses the time the frame was captured
         event = self.dynamic.process(frame, now=stamp, result=result)
-        if event:
+        settling = time.monotonic() < self._ignore_until  # just came back from Text -> Sign
+        if event and not settling:
             self._handle_dynamic(event)
 
         # still letters: the mirror is done on the landmarks
         letter, confidence = self.recognizer.classify(result, mirror=mirror)
 
         now_s = time.monotonic()
-        if self.dynamic.busy():
+        if settling or self.dynamic.busy():
             self.builder.update(None, 0.0)  # a moving sign is happening: ignore the still-letter model
             self._backspace_idle(now_s)
         elif letter == BACKSPACE_LABEL:
@@ -636,7 +804,7 @@ class SignBridgeApp(ctk.CTk):
             before = self.builder.text
             self.builder.update(letter, confidence)
             after = self.builder.text
-            if len(after) == len(before) + 1 and after.startswith(before):
+            if len(after) == len(before) + 1 and after.startswith(before) and not after.endswith(" "):
                 self._last_static = (after[-1].upper(), time.monotonic())
                 self._flash_until = time.monotonic() + 0.7
         self._update_info(letter, confidence)

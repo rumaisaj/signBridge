@@ -24,7 +24,7 @@ import pandas as pd
 from src.preprocessing.landmark_utils import landmarks_to_array, normalize_landmarks
 
 LETTERS = "ABCDEFGHIKLMNOPQRSTUVWXY"  # J and Z are moving signs (GRU)
-SPECIAL_KEYS = {"0": "Backspace"}      # extra sign that is not a letter: key 0 picks it
+SPECIAL_KEYS = {"0": "Backspace", "5": "Space"}  # extra signs: key 0 and key 5
 OUT_DIR = Path("datasets/custom_static/webcam")
 COLUMNS = ["label", "person", "variant", "source"] + [f"f{i}" for i in range(63)]
 REC_EVERY = 2            # keep every 2nd frame (neighbouring frames are almost identical)

@@ -89,7 +89,12 @@ class SentenceBuilder:
         # accept?
         if self._candidate is not None and now - self._start >= self.hold_seconds:
             accepted = self._candidate
-            self._insert(accepted)
+            if accepted == "Space":
+                self.add_space()
+            elif len(accepted) > 1:
+                self.add_text(accepted.replace("_", " ").upper())
+            else:
+                self._insert(accepted)
             self._locked = accepted
             self._candidate = self._start = self._miss_start = None
             return accepted

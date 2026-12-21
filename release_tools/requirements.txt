@@ -1,0 +1,19 @@
+# SignBridge runtime dependencies (Python 3.11, Windows)
+# PyTorch CPU-only build to keep the download small:
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+customtkinter==6.0.0
+opencv-contrib-python==4.11.0.86
+pillow==13.0.0
+mediapipe==0.10.21
+numpy==1.26.4
+pandas==3.0.6
+joblib==1.6.0
+scikit-learn==1.9.1
+torch==2.15.0+cpu
+
+# Text-to-speech (pyttsx3) and its Windows SAPI5 dependencies
+pyttsx3==2.99
+pywin32==312
+pypiwin32==223
+comtypes==1.5.0
