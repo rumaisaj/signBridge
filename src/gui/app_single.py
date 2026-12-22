@@ -17,6 +17,11 @@ The "Text -> Sign" button (top) shows the other direction in the same window: ty
 (or use the one you signed) and it is played as signs and spoken. Recognition is paused there.
 It uses src/webcam/sign_player.py and works without a camera. ESC goes back to the camera.
 
+The "Teach sign" button (top) teaches the app a NEW moving sign on the spot, no retraining: type a
+name, press Start, do the sign 5 times. It is checked against all known signs, saved in
+datasets/taught_signs and recognised from then on (and played in Text -> Sign). While teaching,
+do a sign to test what was taught. Uses src/webcam/custom_signs.py. ESC goes back to the camera.
+
 The camera has a HUD on top (letter / word tile + bar) and a chip that always says
 what the app is doing right now, so the big letter no longer flickers while a word is signed.
 
@@ -34,6 +39,7 @@ from PIL import Image
 
 from src.speech.speaker import Speaker
 from src.text_processing.sentence_builder import SentenceBuilder
+from src.webcam.custom_signs import CustomSigns, SAMPLES_NEEDED
 from src.webcam.dynamic_recognizer import DynamicRecognizer
 from src.webcam.recognizer import StaticRecognizer
 from src.webcam.sign_player import FPS as SIGN_FPS, SignLibrary, draw as draw_sign, timeline
@@ -111,6 +117,11 @@ class SignBridgeApp(ctk.CTk):
         self.builder = SentenceBuilder(hold_seconds=HOLD_SECONDS, min_confidence=CONFIDENCE_THRESHOLD)
         self.speaker = Speaker(rate=160)
         self.dynamic = DynamicRecognizer("models/gru_dynamic.pt", min_confidence=WORD_MIN_CONFIDENCE)
+        self.custom = CustomSigns()  # signs taught on the spot (Teach sign)
+        if hasattr(DynamicRecognizer, "reset"):
+            self.dynamic.custom_matcher = self.custom.match
+        else:
+            print("WARNING: src/webcam/dynamic_recognizer.py is the OLD version. Taught signs will not be recognised.")
         self._event_text = ""
         self._event_until = 0.0
         self._event_kind = "word"   # word | letter | action
@@ -157,6 +168,11 @@ class SignBridgeApp(ctk.CTk):
         self._sign_hands = None
         self._next_sign_frame = 0.0
         self._ignore_until = 0.0    # after coming back: nothing is typed for a moment
+        self._sign_mirror_shown = None  # Text -> Sign: mirror state of the picture on the screen
+        self._teach_mode = False    # True = Teach sign
+        self._teach_name = None     # name being taught (None = not collecting samples)
+        self._teach_clips = []
+        self._teach_armed_at = 0.0  # a clip that started before this time is ignored (the hand is still coming back)
         self._draw = mp.solutions.drawing_utils
         self._connections = mp.solutions.hands.HAND_CONNECTIONS
 
@@ -237,6 +253,12 @@ class SignBridgeApp(ctk.CTk):
             font=self._font(FONT_UI, 14, True),
         )
         self.mode_button.grid(row=0, column=3, padx=(24, 0))
+        self.teach_button = ctk.CTkButton(
+            header, text="Teach sign", command=self.toggle_teach_mode, width=130, height=32,
+            corner_radius=10, fg_color="transparent", hover_color=BORDER, border_width=1, border_color=TEAL,
+            text_color=TEAL, font=self._font(FONT_UI, 14, True),
+        )
+        self.teach_button.grid(row=0, column=4, padx=(10, 0))
 
         self.cam = ctk.CTkFrame(left, fg_color=CAM_BG, corner_radius=16, border_width=3, border_color=BORDER)
         self.cam.grid(row=1, column=0, sticky="ew")
@@ -348,6 +370,56 @@ class SignBridgeApp(ctk.CTk):
         self.sign_mirror.grid(row=0, column=3, sticky="e")
         self.text_card.grid_remove()
 
+        # Teach sign card: takes the place of the sentence card
+        self.teach_card = self._card(left)
+        self.teach_card.grid(row=2, column=0, pady=(14, 0), sticky="nsew")
+        self.teach_card.grid_columnconfigure(0, weight=1)
+        self._caption(self.teach_card, "TEACH A NEW SIGN").grid(row=0, column=0, padx=20, pady=(14, 0), sticky="w")
+        name_row = ctk.CTkFrame(self.teach_card, fg_color="transparent")
+        name_row.grid(row=1, column=0, padx=16, pady=(6, 4), sticky="ew")
+        name_row.grid_columnconfigure(0, weight=1)
+        self.teach_entry = ctk.CTkEntry(
+            name_row, height=44, corner_radius=10, font=self._font(FONT_MONO, 18),
+            fg_color=CAM_BG, border_color=BTN_BORDER, text_color="white",
+            placeholder_text="Name of the new sign, e.g. Pizza",
+        )
+        self.teach_entry.grid(row=0, column=0, padx=(0, 8), sticky="ew")
+        self.teach_entry.bind("<Return>", self._on_teach_return)
+        ctk.CTkButton(
+            name_row, text="Start", command=self.teach_start, width=110, height=44, corner_radius=10,
+            fg_color=PINK, hover_color="#e8688a", text_color=DARK, font=self._font(FONT_UI, 15, True),
+        ).grid(row=0, column=1)
+        self.teach_status = ctk.CTkLabel(
+            self.teach_card, text="", text_color=TEAL, font=self._font(FONT_UI, 18, True),
+            wraplength=560, justify="left", anchor="w",
+        )
+        self.teach_status.grid(row=2, column=0, padx=20, sticky="w")
+        self.teach_note = ctk.CTkLabel(
+            self.teach_card, text="", text_color=MUTED, font=self._font(FONT_UI, 12),
+            wraplength=560, justify="left", anchor="w",
+        )
+        self.teach_note.grid(row=3, column=0, padx=20, sticky="w")
+        teach_row = ctk.CTkFrame(self.teach_card, fg_color="transparent")
+        teach_row.grid(row=4, column=0, padx=16, pady=(4, 16), sticky="ew")
+        teach_row.grid_columnconfigure(2, weight=1)
+        for col, (text, command, width) in enumerate([("Undo last", self.teach_undo, 100), ("Cancel", self.teach_cancel, 90)]):
+            ctk.CTkButton(
+                teach_row, text=text, command=command, width=width, height=40, corner_radius=10,
+                fg_color="transparent", hover_color=BORDER, border_width=1, border_color=BTN_BORDER,
+                text_color=TEXT, font=self._font(FONT_UI, 14),
+            ).grid(row=0, column=col, padx=(0, 8))
+        self.taught_menu = ctk.CTkOptionMenu(
+            teach_row, values=["(none yet)"], width=150, height=40, fg_color=CAM_BG,
+            button_color=BORDER, button_hover_color=BTN_BORDER, text_color=TEXT,
+        )
+        self.taught_menu.grid(row=0, column=3, padx=(0, 8))
+        ctk.CTkButton(
+            teach_row, text="Delete sign", command=self.teach_delete, width=110, height=40, corner_radius=10,
+            fg_color="transparent", hover_color=BORDER, border_width=1, border_color=RED,
+            text_color=RED, font=self._font(FONT_UI, 14),
+        ).grid(row=0, column=4)
+        self.teach_card.grid_remove()
+
         # ================= right: what is happening, models, settings =================
         right = ctk.CTkFrame(self, fg_color="transparent")
         right.grid(row=0, column=1, padx=(8, 16), pady=16, sticky="nsew")
@@ -427,7 +499,7 @@ class SignBridgeApp(ctk.CTk):
         self.history_label.grid(row=4, column=0, pady=(6, 0), sticky="w")
         ctk.CTkLabel(
             right,
-            text="SPACE space | BACKSPACE delete | LEFT/RIGHT move cursor | HOME/END | c clear | ENTER speak | r repeat | f mirror | v neon view | m manual sign | ESC quit (in Text to Sign: back to camera)",
+            text="SPACE space | BACKSPACE delete | LEFT/RIGHT move cursor | HOME/END | c clear | ENTER speak | r repeat | f mirror | v neon view | m manual sign | ESC quit (in Text to Sign / Teach sign: back to camera)",
             text_color="#8e9acb", font=self._font(FONT_UI, 11), wraplength=360, justify="left", anchor="w",
         ).grid(row=5, column=0, pady=(8, 0), sticky="w")
         self._refresh_sentence(force=True)
@@ -477,6 +549,7 @@ class SignBridgeApp(ctk.CTk):
 
     def _enter_text_mode(self):
         self.mode_button.configure(text="Back to camera")
+        self.teach_button.configure(state="disabled")
         self.view_switch.configure(state="disabled")
         for widget in (self.chip, self.fps_label, self.hud):
             widget.place_forget()
@@ -497,6 +570,7 @@ class SignBridgeApp(ctk.CTk):
 
     def _leave_text_mode(self):
         self.mode_button.configure(text="Text \u2192 Sign")
+        self.teach_button.configure(state="normal")
         self.view_switch.configure(state="normal")
         self.text_card.grid_remove()
         self.sentence_card.grid()
@@ -508,6 +582,7 @@ class SignBridgeApp(ctk.CTk):
         self._set(self.body_label, text="")
         self._last_result = None
         self._ignore_until = time.monotonic() + 2.0
+        self.dynamic.reset()  # old hand positions would look like a big movement
         self.focus_set()
         if not self.cap.isOpened():
             self._show_no_camera()
@@ -558,11 +633,182 @@ class SignBridgeApp(ctk.CTk):
         if step:
             caption, self._sign_hands = step
             self._set(self.sign_caption, text=caption)
+        elif bool(self.sign_mirror.get()) == self._sign_mirror_shown:
+            return  # the animation is over and nothing changed: no need to draw the same picture again
         self._show_sign()
 
     def _show_sign(self):
+        self._sign_mirror_shown = bool(self.sign_mirror.get())
         self.video_label.configure(compound="center")
-        self._show_frame(draw_sign(self._sign_hands, bool(self.sign_mirror.get())))
+        self._show_frame(draw_sign(self._sign_hands, self._sign_mirror_shown))
+
+    # ------------------------------------------------------------ Teach sign
+    def toggle_teach_mode(self):
+        if self._text_mode:
+            return
+        self._teach_mode = not self._teach_mode
+        self.builder.update(None, 0.0)
+        self._bs_next = None
+        self._event_until = self._flash_until = 0.0
+        self._last_chip, self._last_bar = None, -1.0
+        if self._teach_mode:
+            self._enter_teach_mode()
+        else:
+            self._leave_teach_mode()
+
+    def _enter_teach_mode(self):
+        self.teach_button.configure(text="Back to camera")
+        self.mode_button.configure(state="disabled")
+        self.sentence_card.grid_remove()
+        self.teach_card.grid()
+        self._teach_name, self._teach_clips = None, []
+        self.dynamic.clip_sink = self._on_taught_clip
+        self._refresh_taught_menu()
+        if not self.cap.isOpened() or not self.dynamic.available:
+            self._teach_say("Teach sign needs the camera and models/gru_dynamic.pt.", "warn")
+        else:
+            self._teach_say("Type a name and press Start.", "info",
+                            "To test the signs you taught, just do one now (nothing is added to the sentence).")
+        self.dynamic.reset()
+        self.teach_entry.focus_set()
+
+    def _leave_teach_mode(self):
+        self.dynamic.clip_sink = None
+        self._teach_name, self._teach_clips = None, []
+        self.teach_button.configure(text="Teach sign")
+        self.mode_button.configure(state="normal")
+        self.teach_card.grid_remove()
+        self.sentence_card.grid()
+        self._library = None  # Text -> Sign loads again next time, so a new sign can be played there too
+        self.dynamic.reset()
+        self._ignore_until = time.monotonic() + 1.0
+        self.focus_set()
+
+    def _teach_say(self, text, kind="info", note=""):
+        color = {"info": TEAL, "good": GREEN, "warn": AMBER}[kind]
+        self.teach_status.configure(text=text, text_color=color)
+        self.teach_note.configure(text=note)
+
+    def _refresh_taught_menu(self, select=None):
+        names = self.custom.names()
+        self.taught_menu.configure(values=names or ["(none yet)"])
+        self.taught_menu.set(select if select in names else (names[0] if names else "(none yet)"))
+
+    def _on_teach_return(self, event):
+        self.teach_start()
+        return "break"
+
+    def teach_start(self):
+        name, error = self.custom.check_name(self.teach_entry.get(), getattr(self.dynamic, "classes", []))
+        if error:
+            self._teach_say(error, "warn")
+            return
+        self._teach_name, self._teach_clips = name, []
+        self._teach_armed_at = time.monotonic() + 1.5
+        self.dynamic.reset()
+        self.focus_set()  # the typing is done: keys go to the app again
+        self._teach_say(
+            f"Teaching '{name.replace('_', ' ')}': get ready ...", "info",
+            f"Do the same moving sign {SAMPLES_NEEDED} times, each time when the bar says DO THE SIGN. "
+            "It must be a movement (not only a still hand shape) and different from the built-in signs.",
+        )
+
+    def teach_undo(self):
+        if self._teach_name and self._teach_clips:
+            self._teach_clips.pop()
+            self._teach_armed_at = time.monotonic() + 1.5
+            self._teach_say(f"Last sample removed ({len(self._teach_clips)} of {SAMPLES_NEEDED} saved).", "info",
+                            "Do the sign again.")
+
+    def teach_cancel(self):
+        if self._teach_name:
+            self._teach_name, self._teach_clips = None, []
+            self._teach_say("Cancelled. Type a name and press Start.", "info")
+
+    def teach_delete(self):
+        name = self.taught_menu.get()
+        if name not in self.custom.signs:
+            return
+        self.custom.delete(name)
+        self._refresh_taught_menu()
+        self._teach_say(f"'{name.replace('_', ' ')}' was deleted.", "info")
+
+    def _on_taught_clip(self, clip, seen_fraction, started_at):
+        """Teach mode: the motion gate cut a clip (clip is None when the hand was not seen well)."""
+        if self._teach_name is None:  # not collecting: only test what was taught
+            if clip is not None and self.custom.names():
+                found = self.custom.match(clip)
+                if found:
+                    self._teach_say(f"I see: {found[0].replace('_', ' ')}  ({found[1] * 100:.0f}% sure)", "good")
+                else:
+                    self._teach_say("No taught sign matches that movement.", "info",
+                                    "The terminal shows how close it was (a value below 1.00 matches).")
+            return
+        if started_at < self._teach_armed_at:  # the hand was still going back after the last sample
+            return
+        if clip is None:
+            self._teach_armed_at = time.monotonic() + 1.0
+            self._teach_say("Hand not seen well. Try again.", "warn",
+                            f"{len(self._teach_clips)} of {SAMPLES_NEEDED} samples saved so far.")
+            return
+        self._teach_clips.append(clip)
+        self._teach_armed_at = time.monotonic() + 2.0
+        got = len(self._teach_clips)
+        if got < SAMPLES_NEEDED:
+            self._teach_say(f"Sample {got} of {SAMPLES_NEEDED} saved. Rest your hand ...", "info",
+                            "When the chip says DO THE SIGN, do the same sign again.")
+        else:
+            self._finish_teaching()
+
+    def _finish_teaching(self):
+        name, clips = self._teach_name, self._teach_clips
+        self._teach_name, self._teach_clips = None, []
+        result = self.custom.teach(name, clips)
+        shown = name.replace("_", " ")
+        if not result["ok"]:
+            clash = ", ".join(f"{n.replace('_', ' ')} ({share * 100:.0f}%)" for n, share in result["clashes"][:3])
+            self._teach_say(f"'{shown}' is too close to: {clash}", "warn",
+                            "The app could mix them up. Press Start and teach a clearly different movement "
+                            "(another direction, another hand shape, or the other hand).")
+            return
+        note = "Do it again to test it. It also plays in Text to Sign."
+        if result["consistency"] > 2.5:
+            note = ("Your samples differ quite a bit, so it may be missed. Delete it and teach it again, "
+                    "slowly and the same way every time.")
+        self._teach_say(f"'{shown}' is taught!", "good", note)
+        self._refresh_taught_menu(select=name)
+
+    def _teach_view(self, now):
+        """What the HUD, chip and right-hand card show in Teach mode."""
+        dyn = self.dynamic
+        if getattr(dyn, "_state", "idle") == "recording":
+            start = getattr(dyn, "_clip_start", now)
+            progress = max(0.0, min(1.0, (now - start) / max(dyn.record_seconds, 0.1)))
+            return dict(
+                border=AMBER, chip="READING MOVEMENT", chip_bg=AMBER, chip_fg=DARK,
+                tile="...", tile_bg=BORDER, tile_fg=MUTED, sub="Reading your movement ...",
+                bar=progress, bar_color=AMBER, title="Hand is moving",
+                body="The movement is cut out of the video automatically.", pipe="move",
+            )
+        if self._teach_name:
+            got, ready = len(self._teach_clips), now >= self._teach_armed_at
+            shown = self._teach_name.replace("_", " ")
+            return dict(
+                border=TEAL if ready else BORDER,
+                chip="DO THE SIGN" if ready else "REST YOUR HAND",
+                chip_bg=TEAL if ready else BORDER, chip_fg=DARK if ready else MUTED,
+                tile=f"{got}/{SAMPLES_NEEDED}", tile_bg=TEAL if ready else BORDER, tile_fg=DARK if ready else MUTED,
+                sub=f"Sample {min(got + 1, SAMPLES_NEEDED)} of {SAMPLES_NEEDED}" if ready else "Wait a moment ...",
+                bar=got / SAMPLES_NEEDED, bar_color=TEAL,
+                title=f"Teaching: {shown}", body="Do the same moving sign each time. Samples saved: "
+                f"{got} of {SAMPLES_NEEDED}.", pipe="move",
+            )
+        return dict(
+            border=BORDER, chip="TEACH MODE", chip_bg=BORDER, chip_fg=MUTED,
+            tile="-", tile_bg=BORDER, tile_fg=MUTED, sub="Type a name, press Start",
+            bar=0.0, bar_color=TEAL, title="Teach a new sign",
+            body="Taught signs can be tested here: do one and the result shows below the camera.", pipe=None,
+        )
 
     def _handle_dynamic(self, name):
         """A moving sign was recognized: a letter (J, Z), Space, Done or a word."""
@@ -625,9 +871,9 @@ class SignBridgeApp(ctk.CTk):
 
     def _on_key(self, event):
         key = event.keysym
-        if self._text_mode:  # typing belongs to the text box, not to the app shortcuts
+        if self._text_mode or self._teach_mode:  # typing belongs to the text box, not to the app shortcuts
             if key == "Escape":
-                self.toggle_text_mode()
+                self.toggle_text_mode() if self._text_mode else self.toggle_teach_mode()
             return
         char = key.lower() if len(key) == 1 else key
         if key == "space":
@@ -793,7 +1039,7 @@ class SignBridgeApp(ctk.CTk):
         letter, confidence = self.recognizer.classify(result, mirror=mirror)
 
         now_s = time.monotonic()
-        if settling or self.dynamic.busy():
+        if settling or self._teach_mode or self.dynamic.busy():
             self.builder.update(None, 0.0)  # a moving sign is happening: ignore the still-letter model
             self._backspace_idle(now_s)
         elif letter == BACKSPACE_LABEL:
@@ -889,6 +1135,8 @@ class SignBridgeApp(ctk.CTk):
     # ------------------------------------------------------------ what to show
     def _view(self, letter, confidence, now):
         """Decide the one thing the HUD, chip and right-hand card show right now."""
+        if self._teach_mode:
+            return self._teach_view(now)
         dyn = self.dynamic
         dyn_state = getattr(dyn, "_state", "idle")
         notice = dyn.capture_text()

@@ -22,6 +22,7 @@ from src.speech.speaker import Speaker
 from src.webcam.skeleton_view import Tracked, render_neon
 
 DYNAMIC_DIR = Path("datasets/custom_dynamic")
+TAUGHT_DIR = Path("datasets/taught_signs")   # signs taught in the app (Teach sign)
 STATIC_DIR = Path("datasets/custom_static/webcam")
 PREFERRED = "maryam"                  # whose recordings are used first
 AVOID = {("maryam", "H")}             # (person, letter) recordings that are not good
@@ -63,22 +64,23 @@ class SignLibrary:
 
     def _load_words(self):
         words = {}
-        if not DYNAMIC_DIR.exists():
-            return words
-        for folder in sorted(p for p in DYNAMIC_DIR.iterdir() if p.is_dir()):
-            if folder.name.lower() in NOT_WORDS:
+        for base in (DYNAMIC_DIR, TAUGHT_DIR):  # taught signs come last, so they win
+            if not base.exists():
                 continue
-            files = sorted(folder.glob("*.npy"))
-            files = [f for f in files if f.name.startswith(PREFERRED + "_")] or files
-            clips = [np.load(f) for f in files]
-            clips = [c for c in clips if c.shape == (30, 130)]
-            if not clips:
-                continue
-            # most typical clip: among those with the hand seen most, the one closest to the average
-            seen = [int(np.any(c != 0, axis=1).sum()) for c in clips]
-            best = [c for c, n in zip(clips, seen) if n >= max(seen) - 2]
-            mean = np.mean(best, axis=0)
-            words[key_of(folder.name)] = clip_to_frames(min(best, key=lambda c: np.linalg.norm(c - mean)))
+            for folder in sorted(p for p in base.iterdir() if p.is_dir()):
+                if folder.name.lower() in NOT_WORDS:
+                    continue
+                files = sorted(folder.glob("*.npy"))
+                files = [f for f in files if f.name.startswith(PREFERRED + "_")] or files
+                clips = [np.load(f) for f in files]
+                clips = [c for c in clips if c.shape == (30, 130)]
+                if not clips:
+                    continue
+                # most typical clip: among those with the hand seen most, the one closest to the average
+                seen = [int(np.any(c != 0, axis=1).sum()) for c in clips]
+                best = [c for c, n in zip(clips, seen) if n >= max(seen) - 2]
+                mean = np.mean(best, axis=0)
+                words[key_of(folder.name)] = clip_to_frames(min(best, key=lambda c: np.linalg.norm(c - mean)))
         return words
 
     def _load_letters(self):

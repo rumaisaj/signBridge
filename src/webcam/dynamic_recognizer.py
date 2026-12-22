@@ -25,7 +25,12 @@ Where to put it: src/webcam/dynamic_recognizer.py  (replaces the old file)
     name = dyn.process(raw_frame, result=mediapipe_result)   # every frame; raw_frame is NOT mirrored
     dyn.busy()                      # True while a moving sign is happening
     dyn.capture_text()              # text for the status line
+    dyn.reset()                     # forget old movement (e.g. when the camera comes back after Text -> Sign)
     dyn.close()
+
+Taught signs (src/webcam/custom_signs.py), two optional hooks:
+    dyn.custom_matcher = custom.match   # function(clip) -> (name, confidence) or None, tried before the GRU answer
+    dyn.clip_sink = function            # teach mode: gets (clip or None, seen_fraction, start_time) instead of recognising
 """
 import time
 from collections import deque
@@ -137,6 +142,8 @@ class DynamicRecognizer:
         self._hands = None            # own MediaPipe, created only if no shared result is given
         self.last_clip_start = 0.0    # time.monotonic() when the last clip began (used by the app to replace I/D)
         self.last_confidence = 0.0
+        self.custom_matcher = None    # taught signs: function(clip) -> (name, confidence) or None
+        self.clip_sink = None         # teach mode: takes every clip (as a new sample) instead of recognising it
         path = Path(model_path)
         if not path.exists():
             print(f"Moving-sign model not found: {path}. Moving signs are OFF.")
@@ -166,6 +173,15 @@ class DynamicRecognizer:
         self._until = now + self.countdown_seconds
         self._notice = ""
         self._notice_until = 0.0
+
+    def reset(self):
+        """Forget the movement history and any half-finished clip, so the gate starts fresh."""
+        self._state = "idle"
+        self._clip = []
+        self._hist.clear()
+        self._still_since = None
+        self._calm_since = None
+        self._cooldown_until = time.monotonic() + 0.5
 
     def busy(self, now=None):
         """True while a moving sign is happening (or just happened): still letters must be ignored."""
@@ -299,6 +315,9 @@ class DynamicRecognizer:
         count = len(entries)
         hand_count = sum(1 for e in entries if e["seen"])
 
+        if self.clip_sink is not None and (count < 10 or hand_count < self.min_hand_fraction * count):
+            self.clip_sink(None, hand_count / max(count, 1), self.last_clip_start)  # teach mode: a bad clip
+            return None
         if count < 10:
             return self._fail(now, "" if auto else "Camera too slow, try again")
         if hand_count < self.min_hand_fraction * count:
@@ -309,6 +328,9 @@ class DynamicRecognizer:
         targets = times[0] + np.linspace(0.0, self.record_seconds, self.seq_len)
         positions = np.clip(np.searchsorted(times, targets, side="right") - 1, 0, count - 1)
         clip = np.stack([entries[i]["feat"] for i in positions]).astype(np.float32)
+        if self.clip_sink is not None:  # teach mode: this clip is a sample of a new sign, nothing to recognise
+            self.clip_sink(clip, hand_count / count, self.last_clip_start)
+            return None
         with torch.no_grad():
             probs = torch.softmax(self.model(torch.from_numpy(clip[None])), dim=1)[0].numpy()
         order = np.argsort(probs)[::-1]
@@ -319,6 +341,12 @@ class DynamicRecognizer:
             length = times[-1] - times[0]
             print(f"GRU result: {top} | {count} frames in {length:.2f} s, hand seen in {hand_count}")
 
+        if self.custom_matcher is not None:  # a sign the teacher taught: it wins when the movement fits it
+            found = self.custom_matcher(clip)
+            if found:
+                self.last_confidence = found[1]
+                self._cooldown_until = now + self.cooldown_seconds
+                return found[0]
         if best == "Idle":
             return self._fail(now, "" if auto else f"Not recognized (best: Idle {confidence * 100:.0f}%), try again")
         if confidence < self.min_confidence:
