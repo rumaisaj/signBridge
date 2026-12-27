@@ -67,6 +67,7 @@ REPLACE_PAIRS = {"J": "I", "Z": "D"}
 ACTIONS = {"space", "done", "delete", "clear"}
 BACKSPACE_LABEL = "Backspace"   # static sign (label of the static model): deletes the last letter
 BACKSPACE_REPEAT = 0.6          # keep showing it: one more letter is deleted every 0.6 s
+LETTER_UNLOCK_SECONDS = 0.4     # after a non-Idle moving clip, hand must leave frame this long before letters type
 
 # ---- look (colours + fonts of the "Caption" design) ----
 BG = "#0a0f24"
@@ -143,6 +144,9 @@ class SignBridgeApp(ctk.CTk):
         self._bs_seen = 0.0
         self._bs_span = 1.0
         self._last_error = ""
+        self._last_clip_seq = 0
+        self._letter_locked = False
+        self._no_hand_since = None
         self._fps_t = time.perf_counter()
         self._fps_n = 0
         self._prof = {"t": time.perf_counter(), "n": 0, "shown": 0,
@@ -582,6 +586,9 @@ class SignBridgeApp(ctk.CTk):
         self._set(self.body_label, text="")
         self._last_result = None
         self._ignore_until = time.monotonic() + 2.0
+        self._letter_locked = False
+        self._no_hand_since = None
+        self._last_clip_seq = self.dynamic.last_clip_seq
         self.dynamic.reset()  # old hand positions would look like a big movement
         self.focus_set()
         if not self.cap.isOpened():
@@ -680,6 +687,9 @@ class SignBridgeApp(ctk.CTk):
         self.teach_card.grid_remove()
         self.sentence_card.grid()
         self._library = None  # Text -> Sign loads again next time, so a new sign can be played there too
+        self._letter_locked = False
+        self._no_hand_since = None
+        self._last_clip_seq = self.dynamic.last_clip_seq
         self.dynamic.reset()
         self._ignore_until = time.monotonic() + 1.0
         self.focus_set()
@@ -1039,7 +1049,23 @@ class SignBridgeApp(ctk.CTk):
         letter, confidence = self.recognizer.classify(result, mirror=mirror)
 
         now_s = time.monotonic()
-        if settling or self._teach_mode or self.dynamic.busy():
+        if self.dynamic.last_clip_seq != self._last_clip_seq:
+            self._last_clip_seq = self.dynamic.last_clip_seq
+            if self.dynamic.last_clip_non_idle:
+                self._letter_locked = True
+                self._no_hand_since = None
+        if self._letter_locked:
+            if letter is None:
+                if self._no_hand_since is None:
+                    self._no_hand_since = now_s
+                elif now_s - self._no_hand_since >= LETTER_UNLOCK_SECONDS:
+                    self._letter_locked = False
+                    self._no_hand_since = None
+            else:
+                self._no_hand_since = None
+
+        busy = self.dynamic.busy()
+        if settling or self._teach_mode or busy or self._letter_locked:
             self.builder.update(None, 0.0)  # a moving sign is happening: ignore the still-letter model
             self._backspace_idle(now_s)
         elif letter == BACKSPACE_LABEL:
@@ -1184,6 +1210,15 @@ class SignBridgeApp(ctk.CTk):
                 title="Letter confirmed", body="Spelled letters join together. A word (or Space) starts the next word.",
                 pipe="still",
             )
+        if self._letter_locked and letter is not None:
+            return dict(
+                border=BORDER, chip="LETTER LOCKED", chip_bg=BORDER, chip_fg=MUTED,
+                tile="-", tile_bg=BORDER, tile_fg=MUTED,
+                sub="Lower your hand to type letters", bar=0.0, bar_color=TEAL,
+                title="Lower your hand to type letters",
+                body="Lower your hand out of view for a moment before typing letters.",
+                pipe=None,
+            )
         if letter == BACKSPACE_LABEL:  # the Backspace sign is shown
             return dict(
                 border=PINK, chip="BACKSPACE", chip_bg=PINK, chip_fg=DARK,
@@ -1258,6 +1293,8 @@ class SignBridgeApp(ctk.CTk):
 
         if self.speaker.busy:
             self._set(self.status_label, text="Speaking ...", text_color=GREEN)
+        elif self._letter_locked:
+            self._set(self.status_label, text="Lower your hand to type letters", text_color=AMBER)
         else:
             self._set(self.status_label, text=self.dynamic.debug_text(), text_color=MUTED)
 

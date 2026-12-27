@@ -142,6 +142,8 @@ class DynamicRecognizer:
         self._hands = None            # own MediaPipe, created only if no shared result is given
         self.last_clip_start = 0.0    # time.monotonic() when the last clip began (used by the app to replace I/D)
         self.last_confidence = 0.0
+        self.last_clip_seq = 0
+        self.last_clip_non_idle = False
         self.custom_matcher = None    # taught signs: function(clip) -> (name, confidence) or None
         self.clip_sink = None         # teach mode: takes every clip (as a new sample) instead of recognising it
         path = Path(model_path)
@@ -345,10 +347,16 @@ class DynamicRecognizer:
             found = self.custom_matcher(clip)
             if found:
                 self.last_confidence = found[1]
+                self.last_clip_non_idle = True
+                self.last_clip_seq += 1
                 self._cooldown_until = now + self.cooldown_seconds
                 return found[0]
         if best == "Idle":
+            self.last_clip_non_idle = False
+            self.last_clip_seq += 1
             return self._fail(now, "" if auto else f"Not recognized (best: Idle {confidence * 100:.0f}%), try again")
+        self.last_clip_non_idle = True
+        self.last_clip_seq += 1
         if confidence < self.min_confidence:
             return self._fail(now, f"Not sure ({best} {confidence * 100:.0f}%), try again")
         self._cooldown_until = now + self.cooldown_seconds
